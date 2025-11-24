@@ -11,16 +11,21 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
 
 public class UiClientApplication extends JFrame {
 
     private static final String SERVER_URL = "http://localhost:8443/api/documents";
+    private static final String SYNTAX_CHECK_URL = "http://localhost:8443/api/syntax/check";
+    private static final String TRANSLATE_URL = "http://localhost:8443/api/translate";
+
     private final HttpClient client = HttpClient.newHttpClient();
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private JStrategyTextPane contentArea;
     private JTextArea logArea;
-
+    
     
     private ObservableDocument currentDocument;
     private DocumentController documentController;
@@ -58,7 +63,7 @@ public class UiClientApplication extends JFrame {
 
     private void initUI() {
         setLayout(new BorderLayout());
-
+        
         contentArea = new JStrategyTextPane();
         add(new JScrollPane(contentArea), BorderLayout.CENTER);
 
@@ -76,8 +81,9 @@ public class UiClientApplication extends JFrame {
         bottomPanel.add(statsPanel, BorderLayout.NORTH);
 
         logArea = new JTextArea();
+        logArea.setVisible(false);
         logArea.setEditable(false);
-        logArea.setPreferredSize(new Dimension(700, 100));
+        logArea.setPreferredSize(new Dimension(0, 0));
         bottomPanel.add(new JScrollPane(logArea), BorderLayout.CENTER);
 
         add(bottomPanel, BorderLayout.SOUTH);
@@ -95,23 +101,20 @@ public class UiClientApplication extends JFrame {
 
         newItem.addActionListener(e -> createNewDocument());
         saveItem.addActionListener(e -> showSaveDialog());
-        openItem.addActionListener(e -> showOpenDialog());
-        listItem.addActionListener(e -> listAll());
+        
+        openItem.addActionListener(e -> listAll());
         deleteItem.addActionListener(e -> showDeleteDialog());
 
         fileMenu.add(newItem);
         fileMenu.addSeparator();
         fileMenu.add(saveItem);
         fileMenu.add(openItem);
-        fileMenu.add(listItem);
+        
         fileMenu.add(deleteItem);
 
         JMenu editMenu = new JMenu("Редагувати");
 
         JMenuItem clearItem = new JMenuItem("Очистити текст");
-       /*/ JMenuItem lowerCaseItem = new JMenuItem("До нижнього регістру");
-        JMenuItem upperCaseItem = new JMenuItem("До верхнього регістру");
-        JMenuItem sentenceCaseItem = new JMenuItem("З великої літери"); */
 
         
         clearItem.addActionListener(e -> {
@@ -120,23 +123,34 @@ public class UiClientApplication extends JFrame {
             if (textChangeTracker != null) textChangeTracker.updateTextFromController();
         });
 
-        
-
         editMenu.add(clearItem);
-       /*/ editMenu.add(lowerCaseItem);
-        editMenu.add(upperCaseItem);
-        editMenu.add(sentenceCaseItem);*/
 
         
         JMenuItem undoItem = new JMenuItem("Скасувати");
         JMenuItem redoItem = new JMenuItem("Повторити");
+        JMenuItem findItem = new JMenuItem("Знайти");
         JMenuItem findReplaceItem = new JMenuItem("Знайти та замінити");
 
         undoItem.addActionListener(e -> performUndo());
         redoItem.addActionListener(e -> performRedo());
+        findItem.addActionListener(e -> performFind());
         findReplaceItem.addActionListener(e -> performFindReplace());
 
-        
+        JMenuItem upperCaseItem = new JMenuItem("Великі літери");
+        JMenuItem lowerCaseItem = new JMenuItem("Малі літери");
+        upperCaseItem.addActionListener(e -> {
+            contentArea.setTextStrategy(new UpperCaseText());
+            contentArea.executeTextStrategy();
+        });
+        lowerCaseItem.addActionListener(e -> {
+            contentArea.setTextStrategy(new LowerCaseText());
+            contentArea.executeTextStrategy();
+        });
+        JMenuItem senteceCaseItem = new JMenuItem("Перший символ речення з великої");
+        senteceCaseItem.addActionListener(e -> {
+            contentArea.setTextStrategy(new SentenceCaseText());
+            contentArea.executeTextStrategy();
+        });
         JMenuItem restoreLastVersion = new JMenuItem("Відновити останню локальну версію");
         restoreLastVersion.addActionListener(e -> {
             if (versionHistoryObserver != null && currentDocument != null) {
@@ -151,16 +165,37 @@ public class UiClientApplication extends JFrame {
             }
         });
 
+        editMenu.add(upperCaseItem);
+        editMenu.add(lowerCaseItem);
+        editMenu.add(senteceCaseItem);
+
         editMenu.addSeparator();
         editMenu.add(undoItem);
         editMenu.add(redoItem);
         editMenu.addSeparator();
+        editMenu.add(findItem);
         editMenu.add(findReplaceItem);
-        editMenu.addSeparator();
-        editMenu.add(restoreLastVersion);
+       
+       
+        
+
+        
+        JMenu toolsMenu = new JMenu("Інструменти");
+        
+        JMenuItem checkSyntaxItem = new JMenuItem("Перевірити синтаксис Java");
+        checkSyntaxItem.setAccelerator(KeyStroke.getKeyStroke("control shift C"));
+        checkSyntaxItem.addActionListener(e -> performSyntaxCheck());
+        
+        JMenuItem translateItem = new JMenuItem("Перекласти документ");
+        translateItem.setAccelerator(KeyStroke.getKeyStroke("control shift T"));
+        translateItem.addActionListener(e -> performTranslation());
+
+        toolsMenu.add(checkSyntaxItem);
+        toolsMenu.add(translateItem);
 
         menuBar.add(fileMenu);
         menuBar.add(editMenu);
+        menuBar.add(toolsMenu); 
         setJMenuBar(menuBar);
     }
 
@@ -369,6 +404,17 @@ public class UiClientApplication extends JFrame {
         }
     }
 
+    private void performFind() {
+    try {
+        FindDialog dialog = new FindDialog(this, contentArea);
+        dialog.setVisible(true);
+        log("Відкрито діалог пошуку");
+    } catch (Exception ex) {
+        log("Error opening Find dialog: " + ex.getMessage());
+        ex.printStackTrace();
+    }
+}
+
     private void log(String s) {
         logArea.append(s + "\n");
     }
@@ -479,23 +525,197 @@ public class UiClientApplication extends JFrame {
         }
     }
 
-    private void listAll() {
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(SERVER_URL))
-                    .GET()
-                    .build();
-            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() == 200) {
-                log("All documents: " + resp.body());
-            } else {
-                log("Error listing (status=" + resp.statusCode() + "): " + resp.body());
-            }
-        } catch (Exception ex) {
-            log("Error listing: " + ex.getMessage());
-            ex.printStackTrace();
+    private void performTranslation() {
+    try {
+        if (currentDocumentId == null || currentDocumentId.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                "Спочатку збережіть документ, щоб його можна було перекласти.",
+                "Документ не збережено",
+                JOptionPane.WARNING_MESSAGE);
+            return;
         }
+
+        log("Завантаження списку мов...");
+
+        
+        HttpRequest langReq = HttpRequest.newBuilder()
+                .uri(URI.create(TRANSLATE_URL + "/languages"))
+                .GET()
+                .build();
+        
+        HttpResponse<String> langResp = client.send(langReq, HttpResponse.BodyHandlers.ofString());
+        
+        if (langResp.statusCode() != 200) {
+            throw new Exception("Не вдалося завантажити список мов");
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String, String> languages = objectMapper.readValue(langResp.body(), Map.class);
+
+        
+        TranslationDialog dialog = new TranslationDialog(this, languages);
+        dialog.setVisible(true);
+
+        if (!dialog.isConfirmed()) {
+            return;
+        }
+
+        String targetLanguage = dialog.getSelectedLanguage();
+        log("Початок перекладу на " + targetLanguage + "...");
+
+        
+        JDialog loadingDialog = createLoadingDialog("Виконується переклад документа...");
+        
+        
+        SwingWorker<Document, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Document doInBackground() throws Exception {
+                return translateDocumentOnServer(currentDocumentId, targetLanguage);
+            }
+
+            @Override
+            protected void done() {
+                loadingDialog.dispose();
+                try {
+                    Document translated = get();
+                    
+                    int choice = JOptionPane.showConfirmDialog(
+                        UiClientApplication.this,
+                        "Документ успішно перекладено!\n" +
+                        "Новий документ: " + translated.getTitle() + "\n" +
+                        "ID: " + translated.getId() + "\n\n" +
+                        "Відкрити перекладений документ?",
+                        "Переклад завершено",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.INFORMATION_MESSAGE
+                    );
+
+                    if (choice == JOptionPane.YES_OPTION) {
+                        openById(String.valueOf(translated.getId()));
+                    }
+                    
+                    log("✅ Переклад завершено: " + translated.getTitle());
+                } catch (Exception ex) {
+                    log("❌ Помилка при перекладі: " + ex.getMessage());
+                    JOptionPane.showMessageDialog(UiClientApplication.this,
+                        "Помилка при перекладі:\n" + ex.getMessage(),
+                        "Помилка",
+                        JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        };
+        
+        worker.execute();
+        loadingDialog.setVisible(true);
+
+    } catch (Exception ex) {
+        log("Error in Translation: " + ex.getMessage());
+        ex.printStackTrace();
+        JOptionPane.showMessageDialog(this,
+            "Помилка: " + ex.getMessage(),
+            "Помилка перекладу",
+            JOptionPane.ERROR_MESSAGE);
     }
+}
+
+private Document translateDocumentOnServer(String documentId, String targetLanguage) throws Exception {
+    String jsonRequest = objectMapper.writeValueAsString(
+        Map.of("targetLanguage", targetLanguage)
+    );
+
+    HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(TRANSLATE_URL + "/document/" + documentId))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(jsonRequest))
+            .build();
+
+    HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+
+    if (resp.statusCode() == 200) {
+        return objectMapper.readValue(resp.body(), Document.class);
+    } else {
+        throw new Exception("Сервер повернув помилку: " + resp.statusCode() + 
+                          "\n" + resp.body());
+    }
+}
+
+private JDialog createLoadingDialog(String message) {
+    JDialog dialog = new JDialog(this, "Переклад", true);
+    dialog.setLayout(new BorderLayout(10, 10));
+    dialog.setSize(350, 100);
+    dialog.setLocationRelativeTo(this);
+    dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+
+    JPanel panel = new JPanel();
+    panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+    panel.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+    JLabel label = new JLabel(message);
+    label.setAlignmentX(Component.CENTER_ALIGNMENT);
+    
+    JProgressBar progressBar = new JProgressBar();
+    progressBar.setIndeterminate(true);
+    progressBar.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+    panel.add(label);
+    panel.add(Box.createVerticalStrut(10));
+    panel.add(progressBar);
+
+    dialog.add(panel);
+    return dialog;
+}
+
+    private void listAll() {
+    try {
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(SERVER_URL))
+                .GET()
+                .build();
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+        
+        if (resp.statusCode() == 200) {
+            
+            Document[] documents = objectMapper.readValue(resp.body(), Document[].class);
+            List<Document> documentList = java.util.Arrays.asList(documents);
+            
+            if (documentList.isEmpty()) {
+                JOptionPane.showMessageDialog(this,
+                        "Немає збережених документів",
+                        "Список документів",
+                        JOptionPane.INFORMATION_MESSAGE);
+                log("Список документів порожній");
+                return;
+            }
+            
+            
+            DocumentListDialog dialog = new DocumentListDialog(this, documentList);
+            dialog.setVisible(true);
+            
+            
+            if (dialog.isDocumentSelected()) {
+                Long selectedId = dialog.getSelectedDocumentId();
+                if (selectedId != null) {
+                    openById(String.valueOf(selectedId));
+                }
+            }
+            
+            log("Показано список з " + documentList.size() + " документів");
+        } else {
+            log("Error listing (status=" + resp.statusCode() + "): " + resp.body());
+            JOptionPane.showMessageDialog(this,
+                    "Помилка завантаження списку документів",
+                    "Помилка",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+    } catch (Exception ex) {
+        log("Error listing: " + ex.getMessage());
+        ex.printStackTrace();
+        JOptionPane.showMessageDialog(this,
+                "Помилка: " + ex.getMessage(),
+                "Помилка",
+                JOptionPane.ERROR_MESSAGE);
+    }
+}
 
     private void deleteById(String id) {
         try {
@@ -577,7 +797,135 @@ public class UiClientApplication extends JFrame {
         }
     }
 
-   
+    /**
+     * НОВА ФУНКЦІЯ: Перевірка синтаксису Java коду
+     */
+    private void performSyntaxCheck() {
+        try {
+            
+            if (textChangeTracker != null) textChangeTracker.captureNow();
+
+            String code = documentController.getText();
+            
+            if (code == null || code.trim().isEmpty()) {
+                JOptionPane.showMessageDialog(this,
+                    "Немає коду для перевірки. Введіть Java код у редактор.",
+                    "Порожній документ",
+                    JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            log("Початок перевірки синтаксису Java...");
+
+            
+            JDialog loadingDialog = createLoadingDialog();
+            
+            
+            SwingWorker<SyntaxCheckResult, Void> worker = new SwingWorker<>() {
+                @Override
+                protected SyntaxCheckResult doInBackground() throws Exception {
+                    return checkSyntaxOnServer(code);
+                }
+
+                @Override
+                protected void done() {
+                    loadingDialog.dispose();
+                    try {
+                        SyntaxCheckResult result = get();
+                        displaySyntaxCheckResult(result);
+                        
+                        if (result.isSuccess() && !result.hasErrors()) {
+                            log("✅ Перевірка синтаксису завершена: помилок не знайдено");
+                        } else {
+                            log("❌ Перевірка синтаксису завершена: знайдено " + 
+                                result.getErrorCount() + " помилок");
+                        }
+                    } catch (Exception ex) {
+                        log("Помилка при перевірці синтаксису: " + ex.getMessage());
+                        JOptionPane.showMessageDialog(UiClientApplication.this,
+                            "Помилка при перевірці синтаксису:\n" + ex.getMessage(),
+                            "Помилка",
+                            JOptionPane.ERROR_MESSAGE);
+                    }
+                }
+            };
+            
+            worker.execute();
+            loadingDialog.setVisible(true);
+
+        } catch (Exception ex) {
+            log("Error in Syntax Check: " + ex.getMessage());
+            ex.printStackTrace();
+        }
+    }
+
+    /**
+     * Відправка коду на сервер для перевірки синтаксису
+     */
+    private SyntaxCheckResult checkSyntaxOnServer(String code) throws Exception {
+        
+        String jsonRequest = objectMapper.writeValueAsString(
+            new SyntaxCheckRequest(code, "java")
+        );
+
+        
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(SYNTAX_CHECK_URL))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonRequest))
+                .build();
+
+        HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+
+        if (resp.statusCode() == 200) {
+            
+            return objectMapper.readValue(resp.body(), SyntaxCheckResult.class);
+        } else {
+            throw new Exception("Сервер повернув помилку: " + resp.statusCode() + 
+                              "\n" + resp.body());
+        }
+    }
+
+    /**
+     * Відображення результатів перевірки синтаксису
+     */
+    private void displaySyntaxCheckResult(SyntaxCheckResult result) {
+        SwingUtilities.invokeLater(() -> {
+            SyntaxCheckDialog dialog = new SyntaxCheckDialog(this);
+            dialog.displayResult(result);
+            dialog.setVisible(true);
+        });
+    }
+
+    /**
+     * Створення діалогу завантаження
+     */
+    private JDialog createLoadingDialog() {
+        JDialog dialog = new JDialog(this, "Перевірка синтаксису", true);
+        dialog.setLayout(new BorderLayout(10, 10));
+        dialog.setSize(300, 100);
+        dialog.setLocationRelativeTo(this);
+        dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JLabel label = new JLabel("Виконується перевірка синтаксису...");
+        label.setAlignmentX(Component.CENTER_ALIGNMENT);
+        
+        JProgressBar progressBar = new JProgressBar();
+        progressBar.setIndeterminate(true);
+        progressBar.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        panel.add(label);
+        panel.add(Box.createVerticalStrut(10));
+        panel.add(progressBar);
+
+        dialog.add(panel);
+        return dialog;
+    }
+
     private void updateStatsFromText(String text) {
         if (text == null) text = "";
         final String t = text;
@@ -590,7 +938,37 @@ public class UiClientApplication extends JFrame {
         });
     }
 
+    /**
+     * Внутрішній клас для запиту перевірки синтаксису
+     */
+    private static class SyntaxCheckRequest {
+        private String code;
+        private String language;
+
+        public SyntaxCheckRequest(String code, String language) {
+            this.code = code;
+            this.language = language;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(String code) {
+            this.code = code;
+        }
+
+        public String getLanguage() {
+            return language;
+        }
+
+        public void setLanguage(String language) {
+            this.language = language;
+        }
+    }
+
     public static void main(String[] args) {
+        
         SwingUtilities.invokeLater(() -> {
             try {
                 UIManager.setLookAndFeel("javax.swing.plaf.nimbus.NimbusLookAndFeel");
